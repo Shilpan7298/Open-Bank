@@ -93,6 +93,7 @@ Contracts (Solidity, Foundry, target an Ethereum L2 such as Base; develop on Bas
 - `CreditRegistry` credit limits, repayment history, tiers
 - `IdentityGate` EAS attestation checks, sanctions oracle check
 - `ScoreOracle` verifies signed AI scores, quorum of scorers
+- `P2PCompliance` jurisdiction profile for regulated P2P lending (launch: India, RBI NBFC-P2P rules): clean lender-risk loans, residents only, exposure caps, escrow timing, fixed fees. See `docs/compliance/RBI_P2P.md`
 - Governance: OZ `TimelockController`, guardian pause
 
 Off-chain (`services/`): AI underwriter (signs EIP-712 scores, publishes rationale), attestation issuer, simulation (`sim/`) for stress testing parameters.

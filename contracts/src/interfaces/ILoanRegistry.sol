@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {LoanState, Tier} from "../libraries/Types.sol";
+import {IP2PCompliance} from "./IP2PCompliance.sol";
 
 /// @title ILoanRegistry
 /// @notice Loan state machine and terms. Orchestrates the other modules and holds lender cash per loan.
@@ -20,6 +21,7 @@ interface ILoanRegistry {
         uint16 sector;
         uint16 maxRateBps;
         uint16 rateBps; // clearing rate from the auction
+        bool regulated; // under the jurisdiction profile in {IP2PCompliance}: clean loan, lenders bear any loss
         uint16 numInstallments;
         uint64 term; // seconds from drawdown to final installment
         uint64 auctionEnd;
@@ -73,6 +75,7 @@ interface ILoanRegistry {
     event LenderClaimed(uint256 indexed loanId, address indexed lender, uint256 amount);
     event CollateralWithdrawn(uint256 indexed loanId, uint256 amount);
     event ParamsSet(Params params);
+    event ComplianceSet(address compliance);
 
     error WrongState(uint256 loanId, LoanState state);
     error NotBorrower();
@@ -136,6 +139,11 @@ interface ILoanRegistry {
     /// remittances, or a cash-in agent paying on the borrower's behalf). Always allowed while Active.
     function repay(uint256 loanId, uint256 amount) external;
 
+    /// @notice Regulated loans only: within the cooling-off period after drawdown and before any repayment, close
+    /// the loan by paying principal plus interest at the loan rate for the days used (no penalty). The fee taken
+    /// at drawdown is not refunded; it was disclosed in the key fact statement. Borrower only.
+    function exitCoolingOff(uint256 loanId) external;
+
     /// @notice Declare default when an installment is unpaid for longer than the default grace period, and run
     /// the loss waterfall. Callable by anyone.
     function markDefault(uint256 loanId) external;
@@ -175,4 +183,14 @@ interface ILoanRegistry {
 
     /// @notice Set lifecycle parameters. Timelock only.
     function setParams(Params calldata params) external;
+
+    /// @notice Send `lender`'s claimable cash to `lender`. Callable by anyone, so a keeper can push repayments to
+    /// lenders promptly (regulated loans: the T+1 rule for collections).
+    function claimFor(uint256 loanId, address lender) external returns (uint256 amount);
+
+    /// @notice Set the jurisdiction compliance profile. Timelock only; never zero (switch the profile off with
+    /// `rules.country = 0`). Loans already marked regulated keep their clean-loan rules and stay live under a
+    /// replacement profile, but a new profile starts with no exposure records, so replace it only before
+    /// regulated loans exist or with a migration.
+    function setCompliance(IP2PCompliance compliance) external;
 }

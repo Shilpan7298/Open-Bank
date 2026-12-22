@@ -12,7 +12,7 @@ contract DeployScriptTest is Test {
         Deploy d = new Deploy();
         DeployLib.System memory s = d.run();
         address deployer = vm.addr(0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80);
-        AccessControl[12] memory m = DeployLib.modules(s);
+        AccessControl[13] memory m = DeployLib.modules(s);
         for (uint256 i; i < m.length; i++) {
             assertTrue(m[i].hasRole(bytes32(0), address(s.timelock)));
             assertFalse(m[i].hasRole(bytes32(0), deployer));

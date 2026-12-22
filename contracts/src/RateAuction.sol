@@ -8,6 +8,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {ProtocolAccess} from "./libraries/ProtocolAccess.sol";
 import {IRateAuction} from "./interfaces/IRateAuction.sol";
 import {IIdentityGate} from "./interfaces/IIdentityGate.sol";
+import {IP2PCompliance} from "./interfaces/IP2PCompliance.sol";
 
 /// @title RateAuction
 /// @notice See {IRateAuction}. Written from scratch (EasyAuction is a reference only, see
@@ -29,6 +30,7 @@ contract RateAuction is IRateAuction, ProtocolAccess, ReentrancyGuard {
 
     IERC20 public immutable asset;
     IIdentityGate public immutable gate;
+    IP2PCompliance public compliance;
 
     mapping(uint256 loanId => Auction) private _auctions;
     mapping(uint256 loanId => mapping(uint256 bidId => Bid)) private _bids;
@@ -71,7 +73,10 @@ contract RateAuction is IRateAuction, ProtocolAccess, ReentrancyGuard {
         if (block.timestamp >= a.endTime) revert AuctionClosed(loanId);
         if (msg.sender == a.borrower) revert BorrowerCannotBid();
         gate.requireNotSanctioned(msg.sender);
-        _checkIndependentLender(a.borrower);
+        bool pooled = _checkIndependentLender(a.borrower);
+        if (address(compliance) != address(0)) {
+            compliance.onBid(loanId, msg.sender, a.borrower, amount, a.endTime, pooled);
+        }
         if (amount < a.minBid) revert BidTooSmall(amount, a.minBid);
         if (rateBps > a.maxRateBps) revert RateAboveMax(rateBps, a.maxRateBps);
         if (rateBps % TICK_BPS != 0) revert RateNotOnTick(rateBps);
@@ -126,8 +131,9 @@ contract RateAuction is IRateAuction, ProtocolAccess, ReentrancyGuard {
     /// @dev Direct lenders must be verified people other than the borrower, so a borrower cannot fund its own loan
     /// from a second wallet and have insurance and the reserve pay it out on default. Protocol vaults (bids placed
     /// by an accountable allocator) hold EXEMPT_LENDER_ROLE.
-    function _checkIndependentLender(address borrower) internal view {
-        if (hasRole(EXEMPT_LENDER_ROLE, msg.sender)) return;
+    /// Returns true for such a pooled (exempt) bidder.
+    function _checkIndependentLender(address borrower) internal view returns (bool pooled) {
+        if (hasRole(EXEMPT_LENDER_ROLE, msg.sender)) return true;
         bytes32 person = gate.personOf(msg.sender);
         if (person == bytes32(0)) revert UnverifiedLender(msg.sender);
         if (person == gate.personOf(borrower)) revert BorrowerCannotBid();
@@ -140,6 +146,13 @@ contract RateAuction is IRateAuction, ProtocolAccess, ReentrancyGuard {
             uint16 r = _bids[loanId][i].rateBps;
             if (r >= worstRate) (worst, worstRate) = (i, r);
         }
+    }
+
+    /// @notice Set the jurisdiction compliance profile consulted on every bid. Timelock only.
+    function setCompliance(IP2PCompliance c) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (address(c) == address(0)) revert ZeroAddress(); // turn the profile off with rules.country = 0
+        compliance = c;
+        emit ComplianceSet(address(c));
     }
 
     /// @inheritdoc IRateAuction

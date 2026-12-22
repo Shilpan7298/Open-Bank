@@ -23,7 +23,7 @@ contract GovernanceTest is SystemFixture {
     }
 
     function _setterCalls() internal view returns (Call[] memory c) {
-        c = new Call[](19);
+        c = new Call[](23);
         c[0] = Call(address(s.gate), abi.encodeCall(s.gate.setCountryTier, (5, Tier.B)));
         c[1] = Call(address(s.gate), abi.encodeCall(s.gate.setTrustedAttester, (address(1), true)));
         c[2] = Call(address(s.gate), abi.encodeCall(s.gate.setSanctionsOracle, (address(s.sanctions))));
@@ -54,6 +54,12 @@ contract GovernanceTest is SystemFixture {
         c[16] = Call(address(s.registry), abi.encodeCall(AccessControl.grantRole, (bytes32(0), address(1))));
         c[17] = Call(address(s.registry), abi.encodeWithSignature("unpause()"));
         c[18] = Call(address(s.basket), abi.encodeCall(AccessControl.grantRole, (s.basket.REGISTRY_ROLE(), address(1))));
+        c[19] = Call(address(s.registry), abi.encodeCall(s.registry.setCompliance, (s.compliance)));
+        c[20] = Call(address(s.auction), abi.encodeCall(s.auction.setCompliance, (s.compliance)));
+        c[21] = Call(address(s.compliance), abi.encodeCall(s.compliance.setRules, (DeployLib.rbiRules())));
+        c[22] = Call(
+            address(s.compliance), abi.encodeCall(AccessControl.grantRole, (s.compliance.COMPLIANCE_ROLE(), address(1)))
+        );
     }
 
     // GOV-01
@@ -77,7 +83,7 @@ contract GovernanceTest is SystemFixture {
 
     // GOV-02
     function test_guardianOnlyPauses() public {
-        AccessControl[12] memory m = DeployLib.modules(s);
+        AccessControl[13] memory m = DeployLib.modules(s);
         Call[] memory c = _setterCalls();
         for (uint256 i; i < m.length; i++) {
             vm.prank(guardian);
@@ -99,7 +105,7 @@ contract GovernanceTest is SystemFixture {
 
     // GOV-03
     function test_timelockIsSoleAdmin() public view {
-        AccessControl[12] memory m = DeployLib.modules(s);
+        AccessControl[13] memory m = DeployLib.modules(s);
         for (uint256 i; i < m.length; i++) {
             assertTrue(m[i].hasRole(bytes32(0), address(s.timelock)));
             assertFalse(m[i].hasRole(bytes32(0), address(this)));
@@ -122,7 +128,7 @@ contract GovernanceTest is SystemFixture {
     function test_pauseBlocksNewRiskNotExits() public {
         uint256 active = _activeLoan();
         uint256 open = _openLoan(borrower, P);
-        AccessControl[12] memory m = DeployLib.modules(s);
+        AccessControl[13] memory m = DeployLib.modules(s);
         for (uint256 i; i < m.length; i++) {
             vm.prank(guardian);
             ProtocolAccess(address(m[i])).pause();
