@@ -1,13 +1,13 @@
 # Progress
 
-## Status (end of session 1, 2026-09-25)
+## Status (session 1d, 2026-12-22)
 
 Phase 1 foundation is in place and green.
 
-- All 11 contract modules from CLAUDE.md are implemented, plus `StakeVault` (the stake yield vault), `DeployLib` and an Anvil deploy script.
-- **Foundry: 137 tests pass** (`forge test`): unit, fuzz, 12 stateful invariants (8 of them system-wide), e2e and deploy.
-- **Underwriter: 21 tests pass** (`npx vitest run`), including a live Anvil end-to-end run. **Sim: 1 test passes.**
-- `tests.json`: **137 of 138 planned tests pass** (see session 1b below). The one not started is IB-13, basket capital earning base yield (see Next).
+- All 11 contract modules from CLAUDE.md are implemented, plus `StakeVault` (the stake yield vault), `P2PCompliance` (the India / RBI jurisdiction profile, session 1d), `DeployLib` and an Anvil deploy script.
+- **Foundry: 186 tests pass** (`forge test`): unit, fuzz, 16 stateful invariants, e2e and deploy.
+- **Underwriter: 24 tests pass** (`npx vitest run`), including a live Anvil end-to-end run. **Sim: 1 test passes.**
+- `tests.json`: **173 of 174 planned tests pass**. The one not started is IB-13, basket capital earning base yield (see Next).
 - `./init.sh` takes a fresh clone to green in one command.
 
 ## Session 1b: global access and open collaboration
@@ -62,6 +62,61 @@ The founder set the direction: OBP is mainly for people in poor or broken econom
   - credit-farming mitigation (R-1);
   - repayment schedules and early-payoff refunds (`docs/REAL_WORLD_USE.md`).
 
+## Session 1d: RBI NBFC-P2P compliance profile (India)
+
+The founder asked for research into the rules that RBI-registered P2P platforms such as LenDenClub follow, and for OBP to follow them. The full requirements, the rule-by-rule mapping and the blockers are in `docs/compliance/RBI_P2P.md`.
+
+- **Design.** RBI bans most of what makes OBP safe elsewhere: collateral, guarantees and insurance-like enhancement, pooled liquidity, international flows. So the global design was not removed. Instead, the new `P2PCompliance` jurisdiction profile applies only to loans whose borrower is verified in the regulated country (356, India, at launch). For those loans:
+  - clean, lender-risk loans: no collateral, vouchers, basket or reserve;
+  - residents only on every side (lenders, payout recipients, third-party payers);
+  - no pooled or vault bids;
+  - on-platform caps: lender-borrower Rs 50k, lender Rs 10L (Rs 50L with a net-worth certificate), borrower Rs 10L;
+  - tenure of 36 months or less;
+  - signed declarations (risk affirmation, cross-platform limit certificates, credit data consent);
+  - escrow timing that approximates T+1 (12h bidding window, 12h drawdown window);
+  - a platform fee fixed at funding;
+  - a key fact statement view;
+  - a 3-day cooling-off exit;
+  - portfolio stats.
+  Residents of the regulated country also cannot lend into foreign loans.
+- **Registry changes.** All small, because LoanRegistry has about 2.6 KB of size headroom left:
+  - a `regulated` flag on `Loan`;
+  - hooks in propose, open, postCollateral, settle, drawdown, repay, markDefault and cancelExpired;
+  - `exitCoolingOff`;
+  - `claimFor`, so keepers can push collections to any loan's lenders;
+  - `setCompliance`.
+  Regulated loans are kept out of `totalOutstandingPrincipal`, since no reserve stands behind them. RateAuction calls `onBid` on every bid. `DeployLib` deploys the profile with `rbiRules()` and wires it in. Governance now covers 13 modules.
+- **i18n.** 23 new messages in all four languages:
+  - new cancel reasons;
+  - the two declarations;
+  - the regulator caveat;
+  - compliance errors;
+  - key fact statement lines.
+  `check.mjs` now also requires cancel-reason messages for `P2PCompliance` reason codes.
+- **Tests.** 35 new, all passing, recorded in `tests.json` as RBI-*:
+  - 30 unit tests;
+  - 1 fuzz test;
+  - 4 stateful invariants with a dedicated handler.
+
+  Existing tests were not weakened. The changes to them:
+  - `AccessControl[12]` became `[13]` (one more governed module);
+  - the governance setter list gained the four new admin calls, which makes that test stricter.
+
+  Measured invariant coverage: runs reach funding, repayment, default and expiry. A first handler version funded almost nothing, so I added a `fill` action, the same lesson as the system invariant.
+- **Bug caught in self-review before commit:** `setCompliance(0)` would have stranded regulated loans, because settle, drawdown, default and expiry all call the profile. Both setters now reject zero; the profile is switched off with `rules.country = 0`. RBI-18 covers this.
+- **Tests corrected while being written:** a `vm.prank` was consumed by an argument call (`identityOf`) before `revoke`. The expected marginal fill in the sync test was computed in whole units instead of base units.
+- **Blockers code cannot fix (founder and Indian lawyer):**
+  - RBI requires INR bank escrow run by a bank-promoted trustee, not stablecoins in a contract;
+  - NBFC-P2P registration (Rs 2 crore net owned fund, board policies, IS audit);
+  - data localisation versus a public chain;
+  - CIC and RBI reporting;
+  - cross-platform limit checks against CIC data;
+  - whether Indian residents may join the global vouching, insurance and vault pools (not yet blocked; outward flows under FEMA);
+  - the NPA 90-day versus default 30-day definitions, and releasing exposure at default;
+  - the RBI-prescribed APR formula;
+  - Hindi and other Indian languages.
+  The profile's amounts assume an INR asset. On the USD testnet mock they read as dollars.
+
 ## How to resume
 
 1. `./init.sh`. It installs Foundry if needed, picks native solc or the solc-js fallback, builds, and runs all three suites.
@@ -103,6 +158,7 @@ The founder set the direction: OBP is mainly for people in poor or broken econom
 | ScoreOracle | Score = EAS attestation carrying `abi.encode(Score)` plus an EIP-712 signature by a registered scorer. Quorum of distinct scorers, most-conservative aggregation. Registration, expiry and revocation are re-checked at read time. |
 | LenderVault | ERC-4626 per band. A human allocator bids (the AI band only filters). Per-borrower and deployment caps. Positions valued conservatively; defaults hit the share price in the same block. Donations are inert. Exits are limited to idle cash. |
 | services/underwriter | Verified data goes first; the proposal is fenced in delimited tags and marked untrusted. ClaudeScorer: `claude-opus-5`, adaptive thinking, JSON-schema output, server-side refusal fallbacks, zod validation. MockScorer: deterministic. EIP-712 signing, EAS attestation, ScoreOracle submit, CLI. The struct, domain and encoding are cross-checked by shared vectors on both sides. |
+| P2PCompliance | Jurisdiction profile (launch: India, RBI NBFC-P2P). Regulated loans are clean lender-risk loans: no collateral, vouchers, insurance or reserve. Resident-only flows, no pooled bids, exposure caps per lender, pair and borrower, tenure cap, declarations, escrow-timing windows, fixed fee, key facts, cooling-off, stats. See docs/compliance/RBI_P2P.md. |
 | sim/ | Launch parameters only (`obp_sim/params.py`). The Monte Carlo model is Prompt 2 work. |
 
 ## Decisions and reasons

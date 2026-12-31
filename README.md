@@ -47,7 +47,7 @@ Repo layout:
 - `services/underwriter/`: the AI underwriter in TypeScript. `UNDERWRITER_MOCK=1` runs it without an API key.
 - `sim/`: the Python stress simulation
 - `i18n/`: translations of everything users see
-- `docs/`: upstream study notes, roadmap and starter tasks
+- `docs/`: upstream study notes, roadmap, starter tasks and country compliance profiles (`docs/compliance/RBI_P2P.md` for India)
 - [progress.md](progress.md): current status, decisions and next steps. [tests.json](tests.json): the test plan.
 
 ## License

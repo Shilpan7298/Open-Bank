@@ -16,6 +16,8 @@ import {LossWaterfall} from "../src/LossWaterfall.sol";
 import {ScoreOracle} from "../src/ScoreOracle.sol";
 import {LoanRegistry} from "../src/LoanRegistry.sol";
 import {LenderVault} from "../src/LenderVault.sol";
+import {P2PCompliance} from "../src/P2PCompliance.sol";
+import {IP2PCompliance} from "../src/interfaces/IP2PCompliance.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {MockEAS} from "../src/mocks/MockEAS.sol";
 import {MockSanctionsOracle} from "../src/mocks/MockSanctionsOracle.sol";
@@ -28,6 +30,11 @@ library DeployLib {
     bytes32 internal constant SCORE_SCHEMA = keccak256(
         "OBP.score.v1(uint256 loanId,address borrower,uint8 riskBand,uint16 pdBps,uint16 minVoucherCoverBps,uint64 expiry,bytes32 rationaleHash,bytes32 modelId)"
     );
+    /// @dev ISO 3166-1 numeric code for India, the jurisdiction of the launch compliance profile.
+    uint16 internal constant INDIA = 356;
+    /// @dev Declaration versions: the texts are i18n keys compliance.declaration.lender / .borrower (v1).
+    bytes32 internal constant RBI_LENDER_TERMS = keccak256("OBP.declaration.lender.v1");
+    bytes32 internal constant RBI_BORROWER_TERMS = keccak256("OBP.declaration.borrower.v1");
 
     struct Config {
         address admin;
@@ -54,6 +61,7 @@ library DeployLib {
         ScoreOracle scoreOracle;
         LoanRegistry registry;
         LenderVault lenderVault; // band 2 vault; allocator role granted separately
+        P2PCompliance compliance; // RBI NBFC-P2P profile for borrowers in India
     }
 
     function deploy(Config memory c) internal returns (System memory s) {
@@ -63,6 +71,7 @@ library DeployLib {
         s.timelock = new TimelockController(c.timelockDelay, c.proposers, c.proposers, address(0));
         _deployModules(s, c);
         _deployRegistry(s, c);
+        s.compliance = new P2PCompliance(c.admin, c.guardian, s.gate, s.registry, s.auction, rbiRules());
         s.lenderVault = new LenderVault(
             c.admin, c.guardian, s.usdc, s.registry, s.auction, s.gate, 2, "OBP Lender Vault Band 2", "obpLV2"
         );
@@ -101,6 +110,27 @@ library DeployLib {
         );
     }
 
+    /// @notice Launch defaults of the RBI NBFC-P2P profile (Master Direction 2017, amended 16 Aug 2024), in loan
+    /// asset units at 6 decimals and read as rupees: they assume an INR-denominated asset. No platform fee
+    /// until a licensed platform entity exists to receive it.
+    function rbiRules() internal pure returns (IP2PCompliance.Rules memory) {
+        return IP2PCompliance.Rules({
+            country: INDIA,
+            maxTerm: 1_095 days, // 36 months
+            escrowWindow: 12 hours, // bid in the last 12h, draw within 12h after: lender funds held about T+1
+            coolingOff: 3 days,
+            declarationTtl: 180 days,
+            platformFeeBps: 0,
+            feeRecipient: address(0),
+            maxLenderPerBorrower: 50_000e6, // Rs 50,000
+            maxLenderTotal: 1_000_000e6, // Rs 10 lakh
+            maxLenderTotalCertified: 5_000_000e6, // Rs 50 lakh with a net-worth certificate
+            maxBorrowerTotal: 1_000_000e6, // Rs 10 lakh
+            lenderTermsHash: RBI_LENDER_TERMS,
+            borrowerTermsHash: RBI_BORROWER_TERMS
+        });
+    }
+
     function _wire(System memory s) private {
         address reg = address(s.registry);
         address wf = address(s.waterfall);
@@ -119,10 +149,12 @@ library DeployLib {
         s.reserve.grantRole(s.reserve.WATERFALL_ROLE(), wf);
         s.waterfall.grantRole(s.waterfall.REGISTRY_ROLE(), reg);
         s.auction.grantRole(s.auction.EXEMPT_LENDER_ROLE(), address(s.lenderVault));
+        s.registry.setCompliance(s.compliance);
+        s.auction.setCompliance(s.compliance);
     }
 
     /// @notice Every governed contract, for hand-over and governance tests.
-    function modules(System memory s) internal pure returns (AccessControl[12] memory m) {
+    function modules(System memory s) internal pure returns (AccessControl[13] memory m) {
         m = [
             AccessControl(s.gate),
             s.credit,
@@ -135,13 +167,14 @@ library DeployLib {
             s.waterfall,
             s.scoreOracle,
             s.registry,
-            s.lenderVault
+            s.lenderVault,
+            s.compliance
         ];
     }
 
     /// @notice Give the timelock DEFAULT_ADMIN_ROLE everywhere and renounce `admin`'s.
     function handOver(System memory s, address admin) internal {
-        AccessControl[12] memory m = modules(s);
+        AccessControl[13] memory m = modules(s);
         bytes32 adminRole = 0x00;
         for (uint256 i; i < m.length; i++) {
             m[i].grantRole(adminRole, address(s.timelock));

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks every catalog against the English source: same keys, same {placeholders}, valid metadata,
-// and one cancel-reason message for every REASON_* code in contracts/src/LoanRegistry.sol.
+// and one cancel-reason message for every REASON_* code in LoanRegistry.sol and P2PCompliance.sol.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,9 +13,12 @@ const errors = [];
 const en = load("en.json");
 const enKeys = Object.keys(en.messages).sort();
 
-const registry = readFileSync(join(here, "../contracts/src/LoanRegistry.sol"), "utf8");
-for (const [, code] of registry.matchAll(/REASON_\w+ = "(\w+)"/g)) {
-  if (!(`loan.cancel_reason.${code}` in en.messages)) errors.push(`en: missing loan.cancel_reason.${code}`);
+// Cancel reasons come from the registry and from the jurisdiction compliance profile.
+for (const src of ["LoanRegistry.sol", "P2PCompliance.sol"]) {
+  const code = readFileSync(join(here, "../contracts/src", src), "utf8");
+  for (const [, reason] of code.matchAll(/REASON_\w+ = "(\w+)"/g)) {
+    if (!(`loan.cancel_reason.${reason}` in en.messages)) errors.push(`en: missing loan.cancel_reason.${reason}`);
+  }
 }
 
 // Loan purpose codes 1..N are the `sector` codes used on-chain (they also drive basket concentration caps).

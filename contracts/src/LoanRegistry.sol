@@ -17,10 +17,14 @@ import {IInsuranceBasket} from "./interfaces/IInsuranceBasket.sol";
 import {IReserveVault} from "./interfaces/IReserveVault.sol";
 import {ILossWaterfall} from "./interfaces/ILossWaterfall.sol";
 import {IScoreOracle} from "./interfaces/IScoreOracle.sol";
+import {IP2PCompliance} from "./interfaces/IP2PCompliance.sol";
 
 /// @title LoanRegistry
 /// @notice See {ILoanRegistry}. The AI score is one of several independent funding conditions: it sets the risk
 /// band and can only raise the voucher cover requirement. No path funds a loan on the score alone.
+///
+/// Regulated loans (see {IP2PCompliance}) are clean, lender-risk loans: no collateral, voucher stakes, insurance
+/// or reserve; the jurisdiction profile adds residency, exposure, escrow-timing and fee rules.
 contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -59,6 +63,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
     IScoreOracle public immutable oracle;
 
     Params public params;
+    IP2PCompliance public compliance;
     uint256 public loanCount;
     uint256 public totalOutstandingPrincipal;
 
@@ -131,6 +136,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         l.term = term;
         l.principal = principal;
         l.purposeHash = purposeHash;
+        _regulate(loanId, l);
         emit LoanProposed(loanId, msg.sender, principal, term);
     }
 
@@ -143,6 +149,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
 
         (uint16 collateralBps, uint16 coverBps) = credit.requirementsFor(msg.sender, tier);
         if (c.minVoucherCoverBps > coverBps) coverBps = c.minVoucherCoverBps; // the score can only raise cover
+        if (l.regulated) (collateralBps, coverBps) = (0, 0); // clean loans only: the lenders carry the risk
         uint256 p = l.principal;
         l.tier = tier;
         l.country = country;
@@ -152,7 +159,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         l.auctionEnd = uint64(block.timestamp) + params.auctionDuration;
         l.state = LoanState.Open;
 
-        vouching.openCover(loanId, msg.sender, p, l.auctionEnd);
+        vouching.openCover(loanId, msg.sender, l.regulated ? 0 : p, l.auctionEnd); // zero cap: no stakes
         auction.openAuction(loanId, msg.sender, p, l.maxRateBps, l.auctionEnd);
         emit LoanOpened(loanId, c.riskBand, l.requiredCollateral, l.requiredCover);
     }
@@ -160,7 +167,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
     /// @inheritdoc ILoanRegistry
     function postCollateral(uint256 loanId, uint256 amount) external whenNotPaused nonReentrant {
         Loan storage l = _requireBorrowerState(loanId, LoanState.Open);
-        if (block.timestamp >= l.auctionEnd) revert WrongState(loanId, l.state);
+        if (block.timestamp >= l.auctionEnd || l.regulated) revert WrongState(loanId, l.state);
         escrow.deposit(loanId, msg.sender, amount);
         emit CollateralPosted(loanId, amount);
     }
@@ -178,6 +185,12 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
 
         Dues memory d = _quoteDues(loanId, l, rateBps);
         bytes32 reason = _fundingCheck(loanId, l, d);
+        uint64 drawdownBy = uint64(block.timestamp) + params.drawdownWindow;
+        if (reason == bytes32(0) && l.regulated) {
+            uint64 latest;
+            (reason, latest) = compliance.onFunded(loanId, l.borrower, l.principal, l.auctionEnd);
+            if (latest < drawdownBy) drawdownBy = latest;
+        }
         if (reason != bytes32(0)) {
             auction.cancel(loanId);
             _cancel(loanId, l, reason);
@@ -192,7 +205,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         credit.onLoanFunded(l.borrower, l.tier, l.principal);
         _dues[loanId] = d;
         l.rateBps = rateBps;
-        l.drawdownDeadline = uint64(block.timestamp) + params.drawdownWindow;
+        l.drawdownDeadline = drawdownBy;
         l.state = LoanState.Funded;
         emit LoanFunded(loanId, rateBps, d.totalDue, d.insuredExposure);
         return true;
@@ -224,10 +237,18 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         l.agreementHash = agreementHash;
         l.start = uint64(block.timestamp);
         l.state = LoanState.Active;
-        totalOutstandingPrincipal += p; // before the fee, so the reserve cap includes this loan
 
         auction.disburse(loanId);
-        uint256 fee = reserve.collectFee(p);
+        uint256 fee;
+        if (l.regulated) {
+            // Fixed at funding, never linked to repayment, paid to the platform entity (not to any loss reserve).
+            address to;
+            (fee, to) = compliance.onDrawdown(loanId, msg.sender, recipient);
+            if (fee > 0) asset.safeTransfer(to, fee);
+        } else {
+            totalOutstandingPrincipal += p; // before the fee, so the reserve cap includes this loan
+            fee = reserve.collectFee(p);
+        }
         _dues[loanId].reserveFee = fee;
         asset.safeTransfer(recipient, p - fee);
         emit LoanDrawn(loanId, agreementHash, fee, p - fee, recipient);
@@ -240,13 +261,31 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         auction.cancel(loanId);
         basket.releaseCover(loanId);
         credit.onLoanCancelled(l.borrower, l.principal);
+        _closeRegulated(loanId, l, LoanState.Cancelled);
         _cancel(loanId, l, REASON_DRAWDOWN_EXPIRED);
     }
 
     /// @inheritdoc ILoanRegistry
     function repay(uint256 loanId, uint256 amount) external nonReentrant {
         Loan storage l = _requireState(loanId, LoanState.Active);
+        // No international flow of funds: third-party payers on a regulated loan must be residents.
+        if (l.regulated && msg.sender != l.borrower) compliance.requireResident(msg.sender);
+        _repay(loanId, l, _dues[loanId], amount);
+    }
+
+    /// @inheritdoc ILoanRegistry
+    function exitCoolingOff(uint256 loanId) external nonReentrant {
+        Loan storage l = _requireBorrowerState(loanId, LoanState.Active);
         Dues storage d = _dues[loanId];
+        if (!l.regulated || d.repaid != 0) revert IP2PCompliance.CoolingOffOver(loanId);
+        // Regulated loans carry no premiums, so the lenders' due is the whole due.
+        uint256 payoff = compliance.coolingOffPayoff(loanId, l.principal, l.rateBps, l.start, l.term);
+        d.lenderDue = payoff;
+        d.totalDue = payoff;
+        _repay(loanId, l, d, payoff);
+    }
+
+    function _repay(uint256 loanId, Loan storage l, Dues storage d, uint256 amount) internal {
         uint256 remaining = d.totalDue - d.repaid;
         if (amount > remaining) amount = remaining;
         if (amount == 0) revert NothingToRepay();
@@ -269,7 +308,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
             vouching.releaseCover(loanId);
             basket.releaseCover(loanId);
             credit.onLoanRepaid(l.borrower, l.principal);
-            totalOutstandingPrincipal -= l.principal;
+            _closeRegulated(loanId, l, LoanState.Repaid);
             reserve.sync();
             emit LoanRepaid(loanId);
         }
@@ -287,24 +326,33 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         uint256 principalPaid = Math.mulDiv(lenderPaid, l.principal, d.lenderDue);
         uint256 insurable = l.principal - principalPaid;
 
-        ILossWaterfall.Allocation memory a = waterfall.executeDefault(loanId, loss, insurable);
-        uint256 recovered = loss - a.lenderLoss;
+        // Regulated loans: no credit enhancement of any kind, so the lenders bear the whole loss.
+        uint256 recovered = l.regulated ? 0 : loss - waterfall.executeDefault(loanId, loss, insurable).lenderLoss;
         d.lenderCash += recovered;
         credit.onLoanDefaulted(l.borrower, l.principal);
-        totalOutstandingPrincipal -= l.principal;
+        _closeRegulated(loanId, l, LoanState.Defaulted);
         reserve.sync();
         emit LoanDefaulted(loanId, loss, recovered);
     }
 
     /// @inheritdoc ILoanRegistry
-    function claim(uint256 loanId) external nonReentrant returns (uint256 amount) {
-        gate.requireNotSanctioned(msg.sender);
-        amount = claimable(loanId, msg.sender);
+    function claim(uint256 loanId) external nonReentrant returns (uint256) {
+        return _claim(loanId, msg.sender);
+    }
+
+    /// @inheritdoc ILoanRegistry
+    function claimFor(uint256 loanId, address lender) external nonReentrant returns (uint256) {
+        return _claim(loanId, lender);
+    }
+
+    function _claim(uint256 loanId, address lender) internal returns (uint256 amount) {
+        gate.requireNotSanctioned(lender);
+        amount = claimable(loanId, lender);
         if (amount == 0) revert NothingToClaim();
-        lenderClaimedBy[loanId][msg.sender] += amount;
+        lenderClaimedBy[loanId][lender] += amount;
         _dues[loanId].lenderClaimed += amount;
-        asset.safeTransfer(msg.sender, amount);
-        emit LenderClaimed(loanId, msg.sender, amount);
+        asset.safeTransfer(lender, amount);
+        emit LenderClaimed(loanId, lender, amount);
     }
 
     /// @inheritdoc ILoanRegistry
@@ -370,6 +418,15 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         _setParams(p);
     }
 
+    /// @inheritdoc ILoanRegistry
+    function setCompliance(IP2PCompliance c) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        // Never zero: regulated loans call the profile on settle, drawdown, default and expiry, so unsetting it
+        // would strand them. Turn the profile off with rules.country = 0 instead.
+        if (address(c) == address(0)) revert ZeroAddress();
+        compliance = c;
+        emit ComplianceSet(address(c));
+    }
+
     // ---------------------------------------------------------------- internals
 
     /// @dev Amounts owed if the loan funds at `rateBps`. Dues round up (in lenders' and backers' favour).
@@ -380,7 +437,7 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         uint256 backing = escrow.collateralOf(loanId) + d.coverPrincipal;
         // Insurance covers principal only (security review H-1): never the interest at a rate the borrower
         // could have set against itself.
-        d.insuredExposure = p > backing ? p - backing : 0;
+        d.insuredExposure = p > backing && !l.regulated ? p - backing : 0;
         d.voucherPremiumDue =
             Math.mulDiv(d.coverPrincipal * params.voucherPremiumBps, l.term, YEAR * BPS, Math.Rounding.Ceil);
         uint16 insuranceRate = basket.premiumRateBps(_basketId(l));
@@ -420,6 +477,18 @@ contract LoanRegistry is ILoanRegistry, ProtocolAccess, ReentrancyGuard {
         uint256 premiums = d.voucherPremiumDue + d.insurancePremiumDue;
         voucher = premiums == 0 ? 0 : Math.mulDiv(others, d.voucherPremiumDue, premiums);
         insurance = others - voucher;
+    }
+
+    function _regulate(uint256 loanId, Loan storage l) internal {
+        if (address(compliance) == address(0)) return;
+        l.regulated = compliance.onPropose(loanId, l.borrower, l.country, l.principal, l.term);
+    }
+
+    /// @dev Regulated loans stay out of totalOutstandingPrincipal (no reserve stands behind them) and report their
+    /// end to the compliance profile; other loans leave the reserve's base.
+    function _closeRegulated(uint256 loanId, Loan storage l, LoanState outcome) internal {
+        if (l.regulated) compliance.onClosed(loanId, outcome);
+        else if (outcome != LoanState.Cancelled) totalOutstandingPrincipal -= l.principal;
     }
 
     function _cancel(uint256 loanId, Loan storage l, bytes32 reason) internal {

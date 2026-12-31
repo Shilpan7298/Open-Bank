@@ -38,6 +38,7 @@ interface IRateAuction {
         uint256 refunded; // cumulative amount refunded
     }
 
+    event ComplianceSet(address compliance);
     event AuctionOpened(uint256 indexed loanId, uint256 principal, uint16 maxRateBps, uint64 endTime, uint256 minBid);
     event BidPlaced(uint256 indexed loanId, uint256 indexed bidId, address indexed lender, uint256 amount, uint16 rateBps);
     event AuctionCleared(uint256 indexed loanId, uint16 clearingRateBps, uint256 totalFilled);

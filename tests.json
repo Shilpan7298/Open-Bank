@@ -1061,6 +1061,167 @@
    "type": "unit",
    "description": "insurance and reserve cover unpaid principal only",
    "status": "passing"
+  },
+  {
+   "id": "RBI-01",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "only loans of borrowers verified in the regulated country (India) are regulated; profile off means none",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-02",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "tenure capped at 36 months for regulated loans only",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-03",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "borrowers and lenders must hold a current, unexpired declaration (risk affirmation + cross-platform limit certificate)",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-04",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "clean loans only: no collateral, no voucher stakes, no insurance or premiums, even if the score asks for cover",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-05",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "pooled (vault / exempt) bids rejected: each lender approves each borrower, no liquidity option",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-06",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "no international flow: foreign lenders cannot fund Indian loans and Indian lenders cannot fund foreign loans",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-07",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "escrow timing: bids only in the last escrowWindow, drawdown within escrowWindow after auction end, late settle cancels",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-08",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "per lender-borrower cap across all of the borrower's loans",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-09",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "per lender aggregate cap, raised by a net-worth certificate that expires",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-10",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "per borrower aggregate cap at proposal and at funding",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-11",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "sync frees lender capacity to the filled position and to zero once the loan ends",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-12",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "platform fee fixed at funding, paid to the platform entity, never to the reserve; regulated loans outside the reserve base",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-13",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "key fact statement: fee, amount received, total repayable, installment, all-in annual cost, cooling-off",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-14",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "default: lenders bear the whole loss, no basket or reserve payout; stats updated",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-15",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "payout and third-party repayment only from verified residents; borrower can always repay",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-16",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "cooling-off exit pays principal plus days used; closed after the window, after a repayment and for non-regulated loans",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-17",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "claimFor pushes collections to lenders; portfolio stats; hooks restricted to registry/auction; rule bounds",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-18",
+   "module": "P2PCompliance",
+   "type": "unit",
+   "description": "compliance address can never be zeroed (would strand regulated loans); a replacement profile keeps in-flight loans live through default",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-FZ-01",
+   "module": "P2PCompliance",
+   "type": "fuzz",
+   "description": "random bids never push recorded exposure past a cap and totals equal per-loan records",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-INV-01",
+   "module": "P2PCompliance",
+   "type": "invariant",
+   "description": "no lender past the aggregate or per-borrower cap",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-INV-02",
+   "module": "P2PCompliance",
+   "type": "invariant",
+   "description": "recorded lender exposure sums correctly and never understates money at risk",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-INV-03",
+   "module": "P2PCompliance",
+   "type": "invariant",
+   "description": "borrower exposure equals principal of funded unfinished loans, within the cap",
+   "status": "passing"
+  },
+  {
+   "id": "RBI-INV-04",
+   "module": "P2PCompliance",
+   "type": "invariant",
+   "description": "regulated loans never carry collateral, voucher stake, insurance or reserve money",
+   "status": "passing"
   }
  ]
 }
